@@ -6,6 +6,9 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Antimatter} from "antimatter/Antimatter.sol";
 import {ERC4626YieldStrategy} from "reflax-yield-vault/concreteYieldStrategies/ERC4626YieldStrategy.sol";
+import {ERC4626MarketYieldStrategy} from "reflax-yield-vault/concreteYieldStrategies/ERC4626MarketYieldStrategy.sol";
+import {IAMMAdapter} from "reflax-yield-vault/AMMAdapters/IAMMAdapter.sol";
+import {IYieldStrategy} from "reflax-yield-vault/interfaces/IYieldStrategy.sol";
 import {StableStakerV2, IAntimatter} from "../src/StableStakerV2.sol";
 import {CrossVersionMigrator} from "../src/CrossVersionMigrator.sol";
 import {EarningBuyOrders} from "../src/EarningBuyOrders.sol";
@@ -22,7 +25,7 @@ abstract contract BuyOrdersFixture is Test {
     MockSavingsUSDS sUSDS;
     MockPhUSDMarket market;
     MockERC4626Vault vault;
-    ERC4626YieldStrategy strategy;
+    IYieldStrategy strategy;
     Antimatter antimatter;
     StableStakerV2 staker;
     EarningBuyOrders orders;
@@ -32,9 +35,24 @@ abstract contract BuyOrdersFixture is Test {
     address keeper = makeAddr("keeper");
     address whale = makeAddr("whale");
     uint256 constant AM_PER_DAY = 10 ether;
+    /// @dev One whole stablecoin.
+    uint256 U;
+
+    function _decimals() internal pure virtual returns (uint8) {
+        return 6;
+    }
+
+    function _conversionCostBps() internal pure virtual returns (uint256) {
+        return 0;
+    }
+
+    function _deployStrategy() internal virtual returns (IYieldStrategy) {
+        return new ERC4626YieldStrategy(address(this), address(usdc), address(vault));
+    }
 
     function setUp() public virtual {
-        usdc = new MockERC20("USD Coin", "USDC", 6);
+        usdc = new MockERC20("Coin", "COIN", _decimals());
+        U = 10 ** _decimals();
         phUSD = new MockERC20("Phoenix USD", "phUSD", 18);
         sUSDS = new MockSavingsUSDS();
         market = new MockPhUSDMarket(phUSD, sUSDS, usdc, true);
@@ -44,7 +62,7 @@ abstract contract BuyOrdersFixture is Test {
         antimatter = new Antimatter(address(this));
         staker = _newStaker();
         vault = new MockERC4626Vault(usdc);
-        strategy = new ERC4626YieldStrategy(address(this), address(usdc), address(vault));
+        strategy = _deployStrategy();
         strategy.setClient(address(staker), true);
         staker.setYieldStrategy(address(usdc), strategy);
 
@@ -55,20 +73,21 @@ abstract contract BuyOrdersFixture is Test {
             IERC4626(address(sUSDS)),
             IBuyOrderPair(address(market)),
             IBuyOrderSwap(address(market)),
-            50_000e6,
-            10_000e6,
+            50_000 * U,
+            10_000 * U,
             50,
+            _conversionCostBps(),
             address(this)
         );
         // Another depositor and some yield, so the vault share price is not a round number.
-        _fund(whale, 1_000_000e6);
+        _fund(whale, 1_000_000 * U);
         vm.prank(whale);
-        staker.stake(address(usdc), 5_000e6);
-        usdc.mint(address(this), 77_777_777);
+        staker.stake(address(usdc), 5_000 * U);
+        usdc.mint(address(this), 77 * U + 7);
         usdc.approve(address(vault), type(uint256).max);
-        vault.accrue(77_777_777);
-        _fund(alice, 100_000e6);
-        _fund(bob, 100_000e6);
+        vault.accrue(77 * U + 7);
+        _fund(alice, 100_000 * U);
+        _fund(bob, 100_000 * U);
     }
 
     function _newStaker() internal returns (StableStakerV2 s) {
@@ -130,7 +149,7 @@ contract EarningBuyOrdersTest is BuyOrdersFixture {
         (, uint256 am) = orders.collect(85, 0);
         assertApproxEqAbs(am, AM_PER_DAY, 1e10);
         assertEq(antimatter.balanceOf(alice), am);
-        assertApproxEqAbs(_one(alice).usdcLeft, 5_000e6, 1); // views round down
+        assertApproxEqAbs(_one(alice).stableLeft, 5_000e6, 1); // views round down
     }
 
     function test_antimatter_splitsByAmountAndTime_acrossTicks() public {
@@ -157,7 +176,7 @@ contract EarningBuyOrdersTest is BuyOrdersFixture {
         assertApproxEqRel(orders.marketPrice(), 0.677e18, 0.01e18);
         (uint256 spent, uint256 fee) = _fill();
         EarningBuyOrders.OrderView memory v = _one(alice);
-        assertApproxEqAbs(v.usdcLeft + spent, 5_000e6, 1); // views round down
+        assertApproxEqAbs(v.stableLeft + spent, 5_000e6, 1); // views round down
         assertEq(phUSD.balanceOf(keeper), fee);
         assertApproxEqRel(fee, (v.phUSD + fee) * 50 / 10_000, 1e12);
         // Average paid, fees and all, is at or under the limit.
@@ -178,7 +197,7 @@ contract EarningBuyOrdersTest is BuyOrdersFixture {
         _fund(carol, 1_000e6);
         _place(carol, 85, 1_000e6);
         assertEq(_one(carol).phUSD, 0);
-        assertApproxEqAbs(_one(carol).usdcLeft, 1_000e6, 2);
+        assertApproxEqAbs(_one(carol).stableLeft, 1_000e6, 2);
         assertEq(_one(alice).phUSD, a);
         _dump(2_000 ether);
         _fill();
@@ -191,7 +210,7 @@ contract EarningBuyOrdersTest is BuyOrdersFixture {
         _dump(6_000 ether);
         (uint256 spent,) = _fill();
         assertGt(spent, 500e6);
-        assertEq(_one(bob).usdcLeft, 0);
+        assertEq(_one(bob).stableLeft, 0);
         assertGt(_one(alice).phUSD, 0);
         uint256 bobAvg = 500e18 * 1e18 / _one(bob).phUSD;
         assertLt(bobAvg, 0.85e18);
@@ -215,7 +234,7 @@ contract EarningBuyOrdersTest is BuyOrdersFixture {
     }
 
     function test_dailyCap_limitsFills_thenResets() public {
-        orders.setLimits(50_000e6, 100e6, 50);
+        orders.setLimits(50_000e6, 100e6, 50, 0);
         _place(alice, 85, 5_000e6);
         _dump(5_000 ether);
         (uint256 spent,) = _fill();
@@ -223,7 +242,7 @@ contract EarningBuyOrdersTest is BuyOrdersFixture {
         vm.expectRevert(EarningBuyOrders.NothingToFill.selector);
         orders.fill(10);
         // Lowering the cap mid-window must not brick filling.
-        orders.setLimits(50_000e6, 50e6, 50);
+        orders.setLimits(50_000e6, 50e6, 50, 0);
         vm.expectRevert(EarningBuyOrders.NothingToFill.selector);
         orders.fill(10);
         vm.warp(block.timestamp + 1 days);
@@ -243,7 +262,7 @@ contract EarningBuyOrdersTest is BuyOrdersFixture {
         vm.stopPrank();
         assertGt(back, 0);
         assertLt(phUSD.balanceOf(whale), stake); // includes both the buy-back and the fee
-        assertLe(uint256(5_000e6 - _one(alice).usdcLeft) * 1e14, _one(alice).phUSD * 85);
+        assertLe(uint256(5_000e6 - _one(alice).stableLeft) * 1e14, _one(alice).phUSD * 85);
     }
 
     function testFuzz_priceGuarantee(uint8 tick, uint256 dep, uint256 dump, uint256 rate) public {
@@ -275,7 +294,7 @@ contract EarningBuyOrdersTest is BuyOrdersFixture {
         assertApproxEqAbs(usdc.balanceOf(alice) - before, 1_000e6, 4);
         assertGt(antimatter.balanceOf(alice), 0);
         assertEq(orders.ordersOf(alice).length, 0);
-        assertApproxEqAbs(_one(bob).usdcLeft, 500e6, 1);
+        assertApproxEqAbs(_one(bob).stableLeft, 500e6, 1);
         vm.prank(alice);
         vm.expectRevert(EarningBuyOrders.InsufficientOrder.selector);
         orders.cancel(85, 0, 1);
@@ -473,14 +492,126 @@ contract EarningBuyOrdersTest is BuyOrdersFixture {
 
     function test_config_refusesUnsafeValues() public {
         vm.expectRevert(EarningBuyOrders.BadConfig.selector);
-        orders.setLimits(0, 1_000e6, 50);
+        orders.setLimits(0, 1_000e6, 50, 0);
         vm.expectRevert(EarningBuyOrders.BadConfig.selector);
-        orders.setLimits(1_000e6, 0, 50);
+        orders.setLimits(1_000e6, 0, 50, 0);
         vm.expectRevert(EarningBuyOrders.BadConfig.selector);
-        orders.setLimits(1_000e6, 1_000e6, 101);
+        orders.setLimits(1_000e6, 1_000e6, 101, 0);
         vm.prank(alice);
         vm.expectRevert();
-        orders.setLimits(1_000e6, 1_000e6, 50);
+        orders.setLimits(1_000e6, 1_000e6, 50, 0);
+    }
+}
+
+/// @dev DOLA: 18 decimals, a plain vault, and a Curve leg on the way to the pool.
+contract EarningBuyOrdersDolaTest is BuyOrdersFixture {
+    function _decimals() internal pure virtual override returns (uint8) {
+        return 18;
+    }
+
+    function _conversionCostBps() internal pure virtual override returns (uint256) {
+        return 20;
+    }
+
+    function setUp() public virtual override {
+        super.setUp();
+        market.setConversionCost(10);
+    }
+
+    function test_minimums_scaleWithDecimals() public {
+        assertEq(orders.MIN_ORDER(), 10 ether);
+        vm.prank(alice);
+        vm.expectRevert(EarningBuyOrders.AmountTooSmall.selector);
+        orders.place(85, 10 ether - 1);
+    }
+
+    function test_earnFillCollectCancel() public {
+        _place(alice, 85, 5_000 ether);
+        vm.warp(block.timestamp + 1 days);
+        assertGt(_one(alice).antimatter, 4 ether);
+        _dump(3_000 ether);
+        uint256 booked = _one(alice).stableLeft;
+        (uint256 spent,) = _fill();
+        EarningBuyOrders.OrderView memory v = _one(alice);
+        assertApproxEqAbs(v.stableLeft + spent, booked, 2);
+        assertGt(v.stableLeft, 0);
+        assertLe(spent * 100, v.phUSD * 85);
+        assertApproxEqRel(orders.marketPrice(), 0.843e18, 0.003e18);
+
+        vm.startPrank(alice);
+        orders.collect(85, 0);
+        uint256 back = orders.cancel(85, 0, type(uint256).max);
+        vm.stopPrank();
+        assertEq(phUSD.balanceOf(alice), v.phUSD);
+        // An exit may cost up to 0.3% for USDe and nothing for DOLA.
+        assertGe(back, v.stableLeft * 997 / 1000);
+        assertEq(orders.totalPrincipal(), 0);
+    }
+
+    function testFuzz_priceGuarantee(uint8 tick, uint256 dep, uint256 dump) public {
+        tick = uint8(bound(tick, 50, 99));
+        _place(alice, tick, bound(dep, 10 ether, 50_000 ether));
+        _dump(bound(dump, 1 ether, 30_000 ether));
+        uint256 expected = orders.fillable(tick);
+        if (expected == 0) return;
+        (uint256 spent,) = _fill();
+        assertEq(spent, expected);
+        assertLe(spent * 100, _one(alice).phUSD * tick);
+    }
+
+    /// @dev If conversion turns out dearer than configured, a fill near the limit reverts instead of overpaying.
+    function test_unexpectedConversionCost_neverBreaksTheLimit() public {
+        _place(alice, 85, 5_000 ether);
+        _dump(1_000 ether);
+        market.setConversionCost(300);
+        vm.expectRevert("InsufficientOutput");
+        orders.fill(1);
+        assertApproxEqRel(_one(alice).stableLeft, 5_000 ether, 0.004e18);
+    }
+}
+
+/// @dev USDe: its strategy buys and sells vault shares on a market, books 0.3% less than was deposited, and pays a
+///      little less than was asked for on the way out. Runs every DOLA test again.
+contract EarningBuyOrdersUsdeTest is EarningBuyOrdersDolaTest {
+    HaircutAMM amm;
+
+    function _conversionCostBps() internal pure override returns (uint256) {
+        return 30;
+    }
+
+    function _deployStrategy() internal override returns (IYieldStrategy) {
+        amm = new HaircutAMM(vault);
+        usdc.mint(address(amm), 5_000_000 ether);
+        usdc.mint(address(this), 2_000_000 ether);
+        usdc.approve(address(vault), type(uint256).max);
+        vault.deposit(2_000_000 ether, address(amm));
+        ERC4626MarketYieldStrategy s =
+            new ERC4626MarketYieldStrategy(address(this), address(usdc), address(vault), address(amm));
+        s.setSlippageTolerance(30);
+        return s;
+    }
+
+    function test_orderIsBookedAtTheCreditedAmount() public {
+        _place(alice, 85, 1_000 ether);
+        assertApproxEqAbs(_one(alice).stableLeft, 997 ether, 1);
+        assertEq(orders.totalPrincipal(), _staked());
+    }
+}
+
+/// @dev Swaps between a vault's asset and its shares at fair value less 0.1%.
+contract HaircutAMM is IAMMAdapter {
+    MockERC4626Vault immutable vault;
+
+    constructor(MockERC4626Vault vault_) {
+        vault = vault_;
+    }
+
+    function swap(address tokenIn, address tokenOut, uint256 amountIn, uint256 minOut) external returns (uint256 out) {
+        out = tokenIn == address(vault) ? vault.convertToAssets(amountIn) : vault.convertToShares(amountIn);
+        out = out * 999 / 1000;
+        require(out >= minOut, "slippage");
+        IERC20(tokenIn).transferFrom(msg.sender, address(this), amountIn);
+        IERC20(tokenOut).transfer(msg.sender, out);
     }
 }
 
@@ -529,9 +660,9 @@ contract BuyOrdersHandler is BuyOrdersFixture {
         EarningBuyOrders.OrderView[] memory l = orders.ordersOf(who);
         if (l.length == 0) return;
         EarningBuyOrders.OrderView memory v = l[which % l.length];
-        if (v.usdcLeft + v.phUSD + v.antimatter == 0) return;
+        if (v.stableLeft + v.phUSD + v.antimatter == 0) return;
         vm.prank(who);
-        if (v.usdcLeft > 0) orders.cancel(v.tick, v.generation, bound(amt, 1, v.usdcLeft * 2));
+        if (v.stableLeft > 0) orders.cancel(v.tick, v.generation, bound(amt, 1, v.stableLeft * 2));
         else orders.collect(v.tick, v.generation);
     }
 
@@ -547,7 +678,7 @@ contract BuyOrdersHandler is BuyOrdersFixture {
         for (uint256 i = 0; i < 4; i++) {
             EarningBuyOrders.OrderView[] memory l = orders.ordersOf(users[i]);
             for (uint256 j = 0; j < l.length; j++) {
-                usdcOwed += l[j].usdcLeft;
+                usdcOwed += l[j].stableLeft;
                 phOwed += l[j].phUSD;
                 amOwed += l[j].antimatter;
             }
@@ -562,9 +693,9 @@ contract BuyOrdersHandler is BuyOrdersFixture {
         for (uint256 i = 0; i < 4; i++) {
             EarningBuyOrders.OrderView[] memory l = orders.ordersOf(users[i]);
             for (uint256 j = 0; j < l.length; j++) {
-                if (l[j].usdcLeft + l[j].phUSD + l[j].antimatter == 0) continue;
+                if (l[j].stableLeft + l[j].phUSD + l[j].antimatter == 0) continue;
                 vm.prank(users[i]);
-                if (l[j].usdcLeft > 0) orders.cancel(l[j].tick, l[j].generation, type(uint256).max);
+                if (l[j].stableLeft > 0) orders.cancel(l[j].tick, l[j].generation, type(uint256).max);
                 else orders.collect(l[j].tick, l[j].generation);
             }
         }

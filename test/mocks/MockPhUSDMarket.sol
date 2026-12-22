@@ -18,18 +18,24 @@ contract MockSavingsUSDS is MockERC20("Savings USDS", "sUSDS", 18) {
     }
 }
 
-/// @notice The phUSD/sUSDS pool and UniswapHelper's USDC route in one contract, with Uniswap V2's exact swap formula
+/// @notice The phUSD/sUSDS pool and UniswapHelper's stablecoin route in one contract, with Uniswap V2's exact swap formula
 ///         (0.3% fee, integer rounding). The real helper and pair bytecode live in phase-2-staging.
 contract MockPhUSDMarket {
     using SafeERC20 for IERC20;
 
     MockERC20 public immutable phUSD;
     MockSavingsUSDS public immutable sUSDS;
-    MockERC20 public immutable usdc;
+    MockERC20 public immutable stable;
     bool public immutable phUSDFirst;
+    /// @notice Stands in for the Curve leg that USDe and DOLA take on the way to USDC.
+    uint256 public conversionCostBps;
 
-    constructor(MockERC20 phUSD_, MockSavingsUSDS sUSDS_, MockERC20 usdc_, bool phUSDFirst_) {
-        (phUSD, sUSDS, usdc, phUSDFirst) = (phUSD_, sUSDS_, usdc_, phUSDFirst_);
+    constructor(MockERC20 phUSD_, MockSavingsUSDS sUSDS_, MockERC20 stable_, bool phUSDFirst_) {
+        (phUSD, sUSDS, stable, phUSDFirst) = (phUSD_, sUSDS_, stable_, phUSDFirst_);
+    }
+
+    function setConversionCost(uint256 bps) external {
+        conversionCostBps = bps;
     }
 
     function token0() external view returns (address) {
@@ -54,9 +60,9 @@ contract MockPhUSDMarket {
         external
         returns (uint256 out)
     {
-        require(tokenIn == address(usdc), "token");
+        require(tokenIn == address(stable), "token");
         IERC20(tokenIn).safeTransferFrom(msg.sender, address(this), amountIn);
-        uint256 shares = amountIn * 1e12 * 1e18 / sUSDS.rate();
+        uint256 shares = amountIn * 10 ** (18 - stable.decimals()) * (10_000 - conversionCostBps) * 1e14 / sUSDS.rate();
         out = _out(shares, sUSDS.balanceOf(address(this)), phUSD.balanceOf(address(this)));
         require(out >= minOut, "InsufficientOutput");
         sUSDS.mint(address(this), shares);
@@ -64,11 +70,11 @@ contract MockPhUSDMarket {
     }
 
     /// @dev Sells phUSD for dollars, paid in USDC.
-    function sell(uint256 phIn) external returns (uint256 usdcOut) {
+    function sell(uint256 phIn) external returns (uint256 stableOut) {
         uint256 shares = _out(phIn, phUSD.balanceOf(address(this)), sUSDS.balanceOf(address(this)));
         phUSD.transferFrom(msg.sender, address(this), phIn);
         sUSDS.transfer(address(0xdead), shares);
-        usdcOut = shares * sUSDS.rate() / 1e30;
-        usdc.mint(msg.sender, usdcOut);
+        stableOut = shares * sUSDS.rate() / 10 ** (36 - stable.decimals());
+        stable.mint(msg.sender, stableOut);
     }
 }
