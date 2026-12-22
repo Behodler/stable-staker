@@ -18,7 +18,7 @@ import {IBuyOrderStaker, IBuyOrderSwap, IBuyOrderPair} from "./interfaces/IBuyOr
  *         waits. Deploy one contract per coin (USDC, USDe, DOLA): each draws on its own Stable Staker pool, so a pause,
  *         loss or migration in one pool cannot touch orders in another.
  *
- *         A user picks a limit in whole cents (a "tick", 50 to 99) and deposits the stablecoin. When the phUSD/sUSDS pool trades
+ *         A user picks a limit in whole cents (a "tick", 1 to 99) and deposits the stablecoin. When the phUSD/sUSDS pool trades
  *         below a tick, anyone may call {fill}: it unstakes just enough stablecoin to bring the pool back up to that tick,
  *         buys phUSD, and shares it across that tick's orders. The caller earns a small cut of the phUSD bought.
  *
@@ -82,7 +82,7 @@ contract EarningBuyOrders is Ownable, ReentrancyGuard, IPausable {
 
     uint256 internal constant ACC = 1e18;
     uint256 internal constant BPS = 10_000;
-    uint8 public constant MIN_TICK = 50;
+    uint8 public constant MIN_TICK = 1;
     uint8 public constant MAX_TICK = 99;
     uint256 public constant MAX_KEEPER_FEE_BPS = 100;
     uint256 public constant MAX_CONVERSION_COST_BPS = 100;

@@ -266,9 +266,9 @@ contract EarningBuyOrdersTest is BuyOrdersFixture {
     }
 
     function testFuzz_priceGuarantee(uint8 tick, uint256 dep, uint256 dump, uint256 rate) public {
-        tick = uint8(bound(tick, 50, 99));
+        tick = uint8(bound(tick, 1, 99));
         dep = bound(dep, 10e6, 50_000e6);
-        dump = bound(dump, 0, 30_000 ether);
+        dump = bound(dump, 0, 1_000_000 ether);
         sUSDS.setRate(bound(rate, 1e18, 1.5e18));
         _place(alice, tick, dep);
         if (dump > 0) _dump(dump);
@@ -277,6 +277,18 @@ contract EarningBuyOrdersTest is BuyOrdersFixture {
         (uint256 spent,) = _fill();
         assertEq(spent, expected);
         assertLe(spent * 1e14, _one(alice).phUSD * tick);
+    }
+
+    /// @dev The bottom of the range: a one cent order waits, fills after a crash, and never pays more than a cent.
+    function test_lowestTick_fillsAfterACrash() public {
+        _place(alice, 1, 1_000e6);
+        assertEq(orders.depth()[0], _one(alice).stableLeft);
+        assertEq(orders.depth().length, 99);
+        assertEq(orders.fillable(1), 0);
+        _dump(1_000_000 ether);
+        (uint256 spent,) = _fill();
+        assertGt(spent, 0);
+        assertLe(spent * 1e14, _one(alice).phUSD);
     }
 
     // ---------- cancelling ----------
@@ -303,7 +315,7 @@ contract EarningBuyOrdersTest is BuyOrdersFixture {
     function test_limits_onPlacing() public {
         vm.startPrank(alice);
         vm.expectRevert(EarningBuyOrders.BadTick.selector);
-        orders.place(49, 100e6);
+        orders.place(0, 100e6);
         vm.expectRevert(EarningBuyOrders.BadTick.selector);
         orders.place(100, 100e6);
         vm.expectRevert(EarningBuyOrders.AmountTooSmall.selector);
@@ -549,9 +561,9 @@ contract EarningBuyOrdersDolaTest is BuyOrdersFixture {
     }
 
     function testFuzz_priceGuarantee(uint8 tick, uint256 dep, uint256 dump) public {
-        tick = uint8(bound(tick, 50, 99));
+        tick = uint8(bound(tick, 1, 99));
         _place(alice, tick, bound(dep, 10 ether, 50_000 ether));
-        _dump(bound(dump, 1 ether, 30_000 ether));
+        _dump(bound(dump, 1 ether, 1_000_000 ether));
         uint256 expected = orders.fillable(tick);
         if (expected == 0) return;
         (uint256 spent,) = _fill();

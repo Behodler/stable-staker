@@ -16,7 +16,7 @@ USDe order can return slightly less than it was given.
 
 ## Flow
 
-1. `place(tick, amount)`: a limit from 50 to 99 cents, 10 or more of the coin. It is staked at once.
+1. `place(tick, amount)`: a limit from 1 to 99 cents, 10 or more of the coin. It is staked at once.
 2. When the phUSD/sUSDS pool is below a limit, anyone calls `fill(maxBooks)`. It unstakes only as much as brings the
    pool back to that limit, buys phUSD through `UniswapHelper`, and shares it by order size. The caller gets a small cut.
 3. `collect` pays phUSD and Antimatter. `cancel` returns whatever is unspent at any time.
