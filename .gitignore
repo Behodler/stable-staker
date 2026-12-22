@@ -11,6 +11,7 @@ out/
 # negated back in individually so they are actually tracked.
 docs/*
 !docs/deferred-reward-accrual-plan.md
+!docs/earning-buy-orders.md
 
 # Dotenv file
 .env
